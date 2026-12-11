@@ -1,0 +1,33 @@
+{
+  "listen": { "host": "127.0.0.1", "port": 8787 },
+  "dataDir": "./llm-cost-guard-data",
+
+  "upstreams": {
+    "openai": { "baseUrl": "https://api.openai.com/v1", "apiKeyEnv": "OPENAI_API_KEY" },
+    "anthropic": { "baseUrl": "https://api.anthropic.com", "apiKeyEnv": "ANTHROPIC_API_KEY" },
+    "ollama": { "baseUrl": "http://127.0.0.1:11434" }
+  },
+
+  "prices": {
+    "gpt-4o-mini": { "input": 0.15, "output": 0.6, "cachedInput": 0.075 },
+    "claude-haiku-4-5*": { "input": 1, "output": 5, "cachedInput": 0.1, "cacheWrite": 1.25 }
+  },
+
+  "defaults": { "maxOutputTokens": 4096 },
+
+  "projects": {
+    "website": {
+      "monthlyUsd": 20,
+      "dailyUsd": 2,
+      "routing": {
+        "localModel": "llama3.2",
+        "models": ["gpt-4o-mini", "claude-haiku-4-5*"],
+        "maxInputTokens": 1000,
+        "maxOutputTokens": 1024
+      }
+    },
+    "experiments": {
+      "monthlyUsd": 5
+    }
+  }
+}

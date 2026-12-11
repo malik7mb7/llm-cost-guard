@@ -1,0 +1,42 @@
+{
+  "name": "llm-cost-guard",
+  "version": "0.1.0",
+  "description": "Local proxy for OpenAI-compatible, Anthropic and Ollama APIs: hard spending caps per project, easy requests routed to a local model, one shared Ollama machine, and a weekly cost report.",
+  "keywords": [
+    "llm",
+    "proxy",
+    "budget",
+    "spending-cap",
+    "cost",
+    "openai",
+    "anthropic",
+    "ollama",
+    "router",
+    "usage-report"
+  ],
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "author": "malik7mb7",
+  "homepage": "https://github.com/malik7mb7/llm-cost-guard#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/malik7mb7/llm-cost-guard.git"
+  },
+  "bin": {
+    "llm-cost-guard": "bin/llm-cost-guard.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "examples/"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node bin/llm-cost-guard.mjs start",
+    "test": "node --test",
+    "readme:check": "node scripts/readme-check.mjs README.md"
+  }
+}
