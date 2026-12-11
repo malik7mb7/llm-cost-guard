@@ -3,7 +3,7 @@
 // Zero dependencies. Node.js 22+.
 
 import { readFileSync, existsSync, realpathSync } from "node:fs";
-import { dirname, resolve, join } from "node:path";
+import { dirname, resolve, join, relative, isAbsolute, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SECTION_PATTERNS = {
@@ -28,6 +28,9 @@ export function scanFences(text) {
       if (m && !(m[1][0] === "`" && m[2].includes("`"))) {
         fence = m[1];
         blocks++;
+        // Keep a blank line in place of the block, so the text around it is not joined
+        // (a "---" after a block must not turn the line before the block into a heading).
+        out.push("");
         continue;
       }
       out.push(line);
@@ -47,14 +50,24 @@ export function stripComments(text) {
   return text.replace(/<!--[\s\S]*?(-->|$)/g, "");
 }
 
-/** What a reader sees: no code blocks and no comments. */
+const INLINE_CODE_RE = /(`+)[^`\n]*?\1/g;
+
+/**
+ * Inline code shows its text as it is, so a link, image or "<!--" inside it is not markup.
+ * Blank out the characters that would start markup; keep everything else.
+ */
+export function maskInlineCode(text) {
+  return text.replace(INLINE_CODE_RE, (span) => span.replace(/[[\]()<>!]/g, " "));
+}
+
+/** What a reader sees: no code blocks and no comments. Inline code cannot hide markup. */
 function visible(text) {
-  return stripComments(stripCodeFences(text));
+  return stripComments(maskInlineCode(stripCodeFences(text)));
 }
 
 /** Visible text without inline code either. */
 function prose(text) {
-  return visible(text).replace(/(`+)[^`\n]*?\1/g, "");
+  return visible(text).replace(INLINE_CODE_RE, "");
 }
 
 function headings(body) {
@@ -168,8 +181,8 @@ export function findRoot(dir, exists = existsSync) {
  */
 export function checkReadme(text, options = {}) {
   const baseDir = options.baseDir ?? process.cwd();
-  const root = options.root ?? baseDir;
   const exists = options.exists ?? existsSync;
+  const root = options.root ?? findRoot(baseDir, exists);
   const { blocks } = scanFences(text);
   const body = visible(text);
   const hs = headings(body);
@@ -218,7 +231,14 @@ export function checkReadme(text, options = {}) {
   const broken = all
     .filter((l) => isLocal(l.target))
     .map((l) => safeDecode(l.target.split(/[?#]/)[0]))
-    .filter((p) => p && !exists(p.startsWith("/") ? join(root, p) : resolve(baseDir, p)));
+    .filter((p) => {
+      if (!p) return false;
+      const full = p.startsWith("/") ? join(root, p) : resolve(baseDir, p);
+      // A file outside the repository is not published with it, so the link breaks on GitHub.
+      const rel = relative(resolve(root), resolve(full));
+      if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return true;
+      return !exists(full);
+    });
   const uniqueBroken = [...new Set(broken)];
   add("relative-links", 10, uniqueBroken.length === 0,
     uniqueBroken.length ? `Broken relative links: ${uniqueBroken.join(", ")}` : "All relative links point to existing files",

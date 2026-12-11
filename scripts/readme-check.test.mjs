@@ -174,6 +174,34 @@ test("TODO notes and placeholders fail the check whatever the score", () => {
   assert.equal(checkReadme(GOOD + "\nUse `TODO` markers.\n", { exists: existsAll }).blockers.length, 0);
 });
 
+test("links and comment markers inside inline code are not markup", () => {
+  const link = checkReadme(GOOD + "\nWrite a link like `[guide](docs/guide.md)` or an image like `![logo](logo.png)`.\n", { exists: (p) => p.replace(/\\/g, "/").endsWith("docs/report.png") || p.endsWith("LICENSE") });
+  assert.equal(byId(link, "relative-links").ok, true, byId(link, "relative-links").message);
+  assert.equal(byId(link, "image-alt").ok, true);
+  const comment = GOOD.replace("## Usage", "HTML comments start with `<!--` and end with `-->`.\nA lone `<!--` must not hide the rest.\n\n## Usage");
+  const report = checkReadme(comment, { exists: existsAll });
+  assert.equal(report.score, 100, JSON.stringify(report.results.filter((r) => !r.ok)));
+  const titled = checkReadme("# `my-tool`\n", { exists: existsAll });
+  assert.match(byId(titled, "title").message, /`my-tool`/);
+});
+
+test("a code block does not join the text around it into a heading", () => {
+  const md = "# x\n\nSee the example below\n```\ncode\n```\n---\n";
+  assert.equal(byId(checkReadme(md, { exists: existsAll }), "usage").ok, false);
+  assert.equal(byId(checkReadme("# x\n\nUsage\n-----\n", { exists: existsAll }), "usage").ok, true, "a real setext heading still counts");
+});
+
+test("links that leave the repository root count as broken, even when the file exists", () => {
+  const md = GOOD + "\nSee [notes](../outside.md), [up](/../x.md) and [ok](docs/../LICENSE).\n";
+  const r = byId(checkReadme(md, { baseDir: "/repo", root: "/repo", exists: existsAll }), "relative-links");
+  assert.equal(r.ok, false);
+  assert.match(r.message, /\.\.\/outside\.md/);
+  assert.match(r.message, /\/\.\.\/x\.md/);
+  assert.doesNotMatch(r.message, /LICENSE/);
+  const nested = byId(checkReadme("# x\n\n[home](../README.md)\n", { baseDir: "/repo/docs", root: "/repo", exists: existsAll }), "relative-links");
+  assert.equal(nested.ok, true, "a README in a subfolder may link up to the root");
+});
+
 test("CLI: rejects an empty --min and two files", () => {
   const out = { log() {}, error() {} };
   assert.equal(main(["--min="], out), 2);
