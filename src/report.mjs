@@ -177,7 +177,8 @@ export function renderJson(rep) {
  * Does nothing while the ledger is empty.
  */
 export function writeMissingReports(cfg, ledger, now = new Date(), { maxWeeks = 8, openRids = new Set(), notBefore = Infinity } = {}) {
-  const records = effectiveRecords(ledger.read(), openRids);
+  const thisWeekStart = weekStart(isoWeek(now).year, isoWeek(now).week).getTime();
+  const records = effectiveRecords(ledger.read({ since: new Date(thisWeekStart - maxWeeks * 7 * DAY) }), openRids);
   if (!records.length) return [];
   let first = Infinity;
   for (const r of records) {

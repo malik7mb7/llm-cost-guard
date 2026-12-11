@@ -19,7 +19,7 @@ import { isLoopback } from "./config.mjs";
 import { Ledger, effectiveRecords, safeText } from "./ledger.mjs";
 import { findPrice, formatUsd, nanoToUsd, usageCost, worstCaseCost } from "./money.mjs";
 import { FairQueue, QueueFullError } from "./queue.mjs";
-import { choiceCount, classify, ensureMaxOutput, externalInputs, inputTokensUpperBound, unpriceableField } from "./request.mjs";
+import { choiceCount, classify, ensureMaxOutput, externalInputs, inputTokensUpperBound, outputLimitProblem, unpriceableField } from "./request.mjs";
 import { NdjsonTracker, SseSplitter, StreamTracker, parseSseBlock, usageFromJson } from "./usage.mjs";
 import { writeMissingReports } from "./report.mjs";
 
@@ -69,6 +69,17 @@ export function presentedKey(req) {
  * True when the caller is not this machine: a non-loopback address, or a request that came
  * through a reverse proxy (it adds a Forwarded or X-Forwarded-For header).
  */
+/**
+ * True when the Host header names this machine (localhost, 127.x.x.x or [::1], any port), or is
+ * missing. A web page that uses DNS rebinding sends its own host name, so it is refused.
+ */
+export function hostIsLocal(hostHeader) {
+  if (hostHeader === undefined) return true;
+  const h = String(hostHeader).trim().toLowerCase();
+  const name = h.startsWith("[") ? h.slice(0, h.indexOf("]") + 1) : h.replace(/:\d*$/, "");
+  return name === "localhost" || name === "[::1]" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(name);
+}
+
 export function isRemote(req) {
   if (req.headers.forwarded || req.headers["x-forwarded-for"] || req.headers["x-real-ip"]) return true;
   return !isLoopback(String(req.socket.remoteAddress ?? "").replace(/^::ffff:/, ""));
@@ -281,7 +292,9 @@ export function createGuard(cfg, { env = process.env, log = (line) => console.lo
   let closing = false;
 
   // Count what was already spent (ledger replay). Unsettled reservations count in full.
-  for (const r of effectiveRecords(ledger.read())) {
+  // Caps are per day and per month, so this month and the last one are enough.
+  const startNow = now();
+  for (const r of effectiveRecords(ledger.read({ since: new Date(Date.UTC(startNow.getUTCFullYear(), startNow.getUTCMonth() - 1, 1)) }))) {
     if (r.type === "request" && r.project && Object.hasOwn(cfg.projects, r.project) && r.costNano > 0) budget.record(r.project, r.costNano, new Date(r.ts));
   }
 
@@ -350,6 +363,8 @@ export function createGuard(cfg, { env = process.env, log = (line) => console.lo
     const streaming = body.stream === true;
     const clientAskedUsage = kind === "openai" && body.stream_options?.include_usage === true;
     const base = { ts, type: "request", project: projectName, provider: kind, model };
+    const limitProblem = outputLimitProblem(kind, body);
+    if (limitProblem) reject(base, started, "invalid output limit", limitProblem);
 
     // 3. Try the local model for easy requests.
     let fallbackReason = null;
@@ -402,9 +417,14 @@ export function createGuard(cfg, { env = process.env, log = (line) => console.lo
     if (external.length && cfg.defaults.externalInputTokens === null) {
       reject(base, started, "external input", `Refused: this request makes the provider add content of a size the proxy cannot see (${external.slice(0, 3).join(", ")}). Set defaults.externalInputTokens to allow it with a fixed allowance.`);
     }
-    const maxOut = ensureMaxOutput(kind, body, cfg.defaults.maxOutputTokens);
+    const maxOut = ensureMaxOutput(kind, body, cfg.defaults.maxOutputTokens, upstream.outputLimitField);
     if (kind === "openai" && streaming) body.stream_options = { ...(body.stream_options ?? {}), include_usage: true };
-    const inputBound = inputTokensUpperBound(body, { mediaTokens: cfg.defaults.mediaTokens, externalTokens: cfg.defaults.externalInputTokens ?? 0, kind });
+    const inputBound = inputTokensUpperBound(body, {
+      mediaTokens: price.mediaTokens ?? cfg.defaults.mediaTokens,
+      pdfPageTextTokens: cfg.defaults.pdfPageTextTokens,
+      externalTokens: cfg.defaults.externalInputTokens ?? 0,
+      kind,
+    });
     const worst = worstCaseCost(price, inputBound, maxOut * choiceCount(kind, body), { cacheWrites: kind === "anthropic" });
     const route = fallbackReason ? "fallback" : "upstream";
     const r = budget.reserve(projectName, worst, now());
@@ -573,6 +593,8 @@ export function createGuard(cfg, { env = process.env, log = (line) => console.lo
     const kind = m ? (m[2] === "messages" ? "anthropic" : "openai") : "openai";
     try {
       if (closing) throw new HttpError(503, "overloaded_error", "The proxy is stopping");
+      // On a loopback address, only names of this machine are accepted (no DNS rebinding).
+      if (isLoopback(cfg.listen.host) && !hostIsLocal(req.headers.host)) throw new HttpError(403, "permission_error", "Host header is not a name of this machine");
       if (path === "/healthz" && req.method === "GET") {
         res.writeHead(200, { "content-type": "text/plain" });
         res.end("ok\n");

@@ -18,9 +18,7 @@ after(async () => {
 
 /** Ledger lines, without the "reserve" lines unless `all` is set. */
 function ledgerOf(g, { all = false } = {}) {
-  const f = join(g.dataDir, "ledger.jsonl");
-  if (!existsSync(f)) return [];
-  const lines = readFileSync(f, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const lines = g.guard.ledger.read();
   return all ? lines : lines.filter((r) => r.type !== "reserve");
 }
 
@@ -574,7 +572,7 @@ test("no key or token is ever written to the ledger, logs or reports", async () 
   const records = g.guard.ledger.read();
   const rep = buildReport(g.cfg, records, isoWeek(new Date()));
   const everything = [
-    readFileSync(join(g.dataDir, "ledger.jsonl"), "utf8"),
+    readdirSync(g.dataDir).filter((f) => f.endsWith(".jsonl")).map((f) => readFileSync(join(g.dataDir, f), "utf8")).join("\n"),
     g.logs.join("\n"),
     renderMarkdown(rep),
     renderJson(rep),

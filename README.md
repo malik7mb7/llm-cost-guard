@@ -25,14 +25,14 @@ Provider dashboards tell you what you spent after the fact. A loop with a bug, a
 - An OpenAI or Anthropic API key (or any OpenAI-compatible API) for paid requests.
 - [Ollama](https://ollama.com) only if you want local routing or a shared Ollama machine.
 
-> **Status:** version 0.1.0. It is not published on npm yet. Run it from a clone of this repository.
+> **Status:** version 0.1.1. It is not published on npm. Run it from a clone of this repository. The tests pass in CI on Ubuntu, Windows and macOS with Node.js 22 and 24. The tests use fake upstream servers, so the real provider APIs are not part of CI.
 
 ## Quick start
 
 1. Clone the repository. There is nothing to install.
 
    ```bash
-   git clone https://github.com/malik7mb7/llm-cost-guard.git
+   git clone --branch v0.1.1 https://github.com/malik7mb7/llm-cost-guard.git
    cd llm-cost-guard
    ```
 
@@ -280,7 +280,7 @@ The config is one JSON file. By default the proxy reads `llm-cost-guard.json` in
   },
   "prices": {
     "gpt-4o-mini": { "input": 0.15, "output": 0.6, "cachedInput": 0.075 },
-    "claude-haiku-4-5*": { "input": 1, "output": 5, "cachedInput": 0.1, "cacheWrite": 1.25 }
+    "claude-haiku-4-5*": { "input": 1, "output": 5, "cachedInput": 0.1, "cacheWrite": 1.25, "cacheWrite1h": 2, "mediaTokens": 1568 }
   },
   "projects": {
     "website": { "monthlyUsd": 20, "dailyUsd": 2 }
@@ -294,10 +294,11 @@ The config is one JSON file. By default the proxy reads `llm-cost-guard.json` in
 |---|---|---|
 | `listen.host` | `"127.0.0.1"` | Address to listen on. Any address other than loopback needs a token for every project. |
 | `listen.port` | `8787` | Port to listen on. |
-| `dataDir` | `"./llm-cost-guard-data"` | Folder for the ledger (`ledger.jsonl`) and the lock file. |
+| `dataDir` | `"./llm-cost-guard-data"` | Folder for the ledger (one file per UTC month, `ledger-YYYY-MM.jsonl`) and the lock file. A `ledger.jsonl` from version 0.1.0 is still read. |
 | `reportDir` | `<dataDir>/reports` | Folder for the weekly reports. |
 | `upstreams.openai.baseUrl` | none | OpenAI-compatible API, including `/v1`, for example `https://api.openai.com/v1`. Without it, `/v1/chat/completions` requests get 502. |
 | `upstreams.openai.apiKeyEnv` | none | Name of the environment variable with the OpenAI key. Used only by token projects. |
+| `upstreams.openai.outputLimitField` | `"max_completion_tokens"` | Field that carries the output limit. OpenAI reads both fields. Use `"max_tokens"` for a server that knows only `max_tokens`, or `"both"` to send both. |
 | `upstreams.anthropic.baseUrl` | none | Anthropic API without `/v1`, for example `https://api.anthropic.com`. Without it, `/v1/messages` requests get 502. |
 | `upstreams.anthropic.apiKeyEnv` | none | Name of the environment variable with the Anthropic key. Used only by token projects. |
 | `upstreams.ollama.baseUrl` | none | Ollama, for example `http://127.0.0.1:11434`. Needed for `routing` and `ollamaShare`. |
@@ -306,8 +307,10 @@ The config is one JSON file. By default the proxy reads `llm-cost-guard.json` in
 | `prices.<model>.cachedInput` | same as `input` | USD per million cached input tokens. |
 | `prices.<model>.cacheWrite` | 2 × `input` | USD per million cache-write tokens (Anthropic, 5-minute cache). |
 | `prices.<model>.cacheWrite1h` | 2 × `input` | USD per million cache-write tokens (Anthropic, 1-hour cache). |
+| `prices.<model>.mediaTokens` | `defaults.mediaTokens` | Tokens counted for each image (and each PDF page image) for this model. See [Image and PDF allowances](#image-and-pdf-allowances). |
 | `defaults.maxOutputTokens` | `4096` | Output limit added to requests that do not set one. |
-| `defaults.mediaTokens` | `3000` | Tokens counted for each image in the worst case. |
+| `defaults.mediaTokens` | `48200` | Tokens counted for each image (and each PDF page image) in the worst case. See [Image and PDF allowances](#image-and-pdf-allowances). |
+| `defaults.pdfPageTextTokens` | `3000` | Tokens counted for the text of each page of a base64 PDF. |
 | `defaults.externalInputTokens` | none (refuse) | Tokens counted for each external input. Without it, requests with external inputs get 400. See [Requests the proxy refuses](#requests-the-proxy-refuses). |
 | `defaults.maxBodyBytes` | `20971520` (20 MiB) | Largest request body. Larger requests get 413. |
 | `defaults.upstreamTimeoutMs` | `600000` (10 minutes) | An upstream connection with no data for this long is closed. |
@@ -331,6 +334,8 @@ The config is one JSON file. By default the proxy reads `llm-cost-guard.json` in
 | `ollamaShare.requestTimeoutMs` | `600000` (10 minutes) | Longest time for one shared request, waiting included. |
 | `ollamaShare.maxPredict` | `4096` | Highest output limit for shared requests. |
 | `ollamaShare.maxCtx` | `32768` | Highest context size (`num_ctx`) for shared requests. |
+
+Unknown keys are an error, at every level. For example, `"dailyUSD"` in a project gives `projects.website.dailyUSD: unknown key (did you mean "dailyUsd"?)`, so a typing mistake cannot remove a cap.
 
 Model names in `prices` are exact names or a prefix ending in `*`. An exact name wins; otherwise the longest matching prefix wins. Project and member names use `a-z`, `0-9`, `-` and `_` (up to 64 characters).
 
@@ -400,11 +405,15 @@ The proxy speaks plain HTTP. For use over a network, keep `listen.host` at `127.
 - passthrough projects answer 403;
 - `/status` answers 403. Read it on the proxy machine itself.
 
+While `listen.host` is a loopback address, the proxy also refuses (403) any request whose `Host` header is not `localhost`, `127.x.x.x` or `[::1]`. This stops a web page from reaching the proxy through DNS rebinding. A reverse proxy on the same machine must send one of these names, for example `reverse_proxy 127.0.0.1:8787 { header_up Host localhost }` in Caddy or `proxy_set_header Host localhost;` in nginx.
+
 A minimal Caddy site:
 
 ```text
 llm.example.com {
-    reverse_proxy 127.0.0.1:8787
+    reverse_proxy 127.0.0.1:8787 {
+        header_up Host localhost
+    }
 }
 ```
 
@@ -426,9 +435,9 @@ Keep-Alive: timeout=5
 ## How the cap works
 
 1. **Checks.** The proxy looks up the model in `prices`, and refuses (400) the requests it cannot price (see below).
-2. **Output limit.** If the request has no output limit, the proxy adds `defaults.maxOutputTokens` (`max_completion_tokens` for OpenAI, `max_tokens` for Anthropic). If an OpenAI request sends both `max_tokens` and `max_completion_tokens`, the larger one is used. This makes the worst case real.
+2. **Output limit.** If the request has no output limit, the proxy adds `defaults.maxOutputTokens` (`max_completion_tokens` for OpenAI, or the field set in `upstreams.openai.outputLimitField`; `max_tokens` for Anthropic). If an OpenAI request sends both `max_tokens` and `max_completion_tokens`, the larger one is used. A limit that is not a whole number above 0 gets 400. This makes the worst case real.
 3. **Worst case.** The proxy computes the most the request can cost:
-   - Input: the size of the request in UTF-8 bytes, plus a small fixed overhead. Text, text documents, base64 files and audio all count by their size. Each image counts `defaults.mediaTokens` instead of its bytes. Tools add 4096 tokens. Each allowed external input adds `defaults.externalInputTokens`. A byte-level tokenizer never makes more tokens than bytes, so this is an upper bound for normal text.
+   - Input: the size of the request in UTF-8 bytes, plus a small fixed overhead. Every byte counts, except the pixels of an image part: the base64 `source.data` of an Anthropic image, or the `data:` URL of an OpenAI `image_url` or `input_image`, in a message, in `system`, or in a `tool_result`. Each such image part counts `mediaTokens` instead. An object with `"type": "image"` anywhere else, such as tool arguments, tool schemas or `response_format`, is plain text to the model and counts by its size. A base64 PDF counts its size plus, for each page, `mediaTokens` for the page image and `defaults.pdfPageTextTokens` for the page text. Tools add 4096 tokens. Each allowed external input adds `defaults.externalInputTokens`. A byte-level tokenizer never makes more tokens than bytes, so this is an upper bound for normal text.
    - Input price: the highest input price that can apply. For Anthropic, that includes both cache-write prices.
    - Output: the output limit times the output price. With OpenAI `n`, the output limit is multiplied by `n`, because every choice is billed.
 4. **Reservation.** If spent + reserved + worst case would pass the monthly or the daily cap, the proxy answers 429 and sends nothing. If not, it reserves the worst case. The check and the reservation are one step, so many requests at once cannot all slip under the cap.
@@ -440,10 +449,12 @@ Keep-Alive: timeout=5
 These get 400 before anything is sent, and the report counts them as "Rejected":
 
 - **A model with no price.** Its cost cannot be capped.
-- **Fields that pick a different price.** An OpenAI `service_tier` other than `auto`, `default` or `flex` (for example `priority`), and a `models` or `route` field.
+- **Fields that pick a different price.** An OpenAI `service_tier` other than `auto`, `default` or `flex` (for example `priority`), a `models` or `route` field, Anthropic fast mode (`speed` other than `"standard"`) and US-only inference (`inference_geo` other than `"global"`, which costs 1.1 times the standard prices), and OpenAI audio output (`modalities` with `"audio"`, or an `audio` field), which has its own token prices.
+- **An output limit that is not a whole number above 0**, such as `"max_tokens": 1.5`.
 - **External inputs**, unless `defaults.externalInputTokens` is set. These make the provider add content that the proxy cannot see or measure:
   - Anthropic documents by URL or file ID, container uploads, `mcp_servers`, `container`, and provider-side tools such as web search, web fetch and code execution (any tool type other than `custom`, `bash_*`, `text_editor_*`, `computer_*` and `memory_*`);
-  - OpenAI files by ID or URL, and `web_search_options`.
+  - OpenAI files by ID or URL, and `web_search_options`;
+  - a base64 PDF whose page count the proxy cannot read (for example when the page objects are in compressed object streams).
 
   If you set `defaults.externalInputTokens`, each such item counts that many input tokens in the worst case. Choose a number that covers your largest documents and search results.
 
@@ -482,9 +493,21 @@ Be clear about what the bound covers:
 
 - It assumes the provider's tokenizer makes at most one token per byte of text. This is true for the byte-level tokenizers of the major providers.
 - It is only as good as your `prices`. If a price in the config is lower than the real price, real spending can pass the cap.
-- Each image counts `defaults.mediaTokens` tokens. Providers scale images down, but check the limit for your models and raise the value if needed.
+- Each image counts `mediaTokens` tokens. The default is chosen from the providers' documents (see below); check the numbers for your models.
+- Each PDF page counts `mediaTokens` plus `defaults.pdfPageTextTokens`. The page text is an allowance, not a strict bound: a page with very dense text can use more. Raise `defaults.pdfPageTextTokens` if you send such documents.
 - If you allow external inputs, each one counts `defaults.externalInputTokens`. A larger document or search result can cost more than that.
 - Provider-side extras are not modeled. For example: per-use fees for server tools such as web search, long-context premium prices, and other per-request fees.
+
+### Image and PDF allowances
+
+The default `mediaTokens` of 48,200 covers the largest per-image cost of the models in the example config, from the providers' documents (checked on 2026-12-11):
+
+- OpenAI `gpt-4o-mini` at high detail: 2,833 base tokens plus 5,667 tokens per 512-pixel tile. An image is scaled to fit 2048 × 2048 and then to 768 pixels on its short side, so the largest case is 768 × 2048 pixels, 8 tiles: 2,833 + 8 × 5,667 = 48,169 tokens.
+- Anthropic: at most 1,568 visual tokens per image on the standard resolution tier (for example Claude Haiku 4.5), and at most 4,784 on the high-resolution tier (Claude 4.7 and later models).
+
+So the default is high for Claude models. Set `mediaTokens` on a price entry to the documented maximum of that model, as the example config does for `claude-haiku-4-5*` (1,568). Other OpenAI models count images by 32-pixel patches times a model multiplier, and at `detail: "original"` an image can use far more tokens; check your model's numbers on the provider's vision guide.
+
+For a base64 PDF, providers send both the text and an image of each page to the model. Anthropic documents 1,500 to 3,000 text tokens for a typical page and at most 1,568 tokens for each page image. The proxy counts the pages (`/Type /Page` objects and the page tree `/Count`), and adds `mediaTokens` + `defaults.pdfPageTextTokens` per page.
 - The proxy's numbers are an estimate from `usage`. Your provider's invoice is the final word.
 
 ## Route easy requests to a local model

@@ -5,8 +5,8 @@ Go through this list before you publish a new project or tag a release.
 ## Code
 
 - [ ] `npm test` passes on your machine.
-- [ ] CI passes on GitHub (Linux and Windows).
-- [ ] The project works on Windows and Linux, or the README says which systems it supports.
+- [ ] CI passes on GitHub (Linux, Windows and macOS).
+- [ ] The project works on Windows, macOS and Linux, or the README says which systems it supports and which are not tested.
 
 ## README
 

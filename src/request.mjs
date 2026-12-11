@@ -12,6 +12,14 @@ const MEDIA_PART_TYPES = new Set([...IMAGE_PART_TYPES, "input_audio", "file", "i
 const BASE_OVERHEAD_TOKENS = 64;
 const TOOLS_OVERHEAD_TOKENS = 4096;
 
+// Default allowance per image. The largest documented cost of one image for the models in the
+// example config: gpt-4o-mini at high detail, 2,833 base tokens plus 8 tiles of 5,667 tokens
+// (an image scaled to 768 x 2048 px) = 48,169. Claude models use at most 4,784 visual tokens.
+export const DEFAULT_MEDIA_TOKENS = 48_200;
+// Default allowance for the text extracted from one PDF page: the top of the 1,500 to 3,000
+// tokens per page that Anthropic documents for typical pages.
+export const DEFAULT_PDF_PAGE_TEXT_TOKENS = 3000;
+
 // Anthropic tool types that run on the client: their results come back in a later request,
 // where they are counted. Any other typed tool runs on the provider's side.
 const CLIENT_TOOL_TYPE_RE = /^(custom|bash_|text_editor_|computer_|memory_)/;
@@ -44,14 +52,6 @@ export function countMedia(body) {
   return n;
 }
 
-function countImages(body) {
-  let n = 0;
-  contentNodes(body, (node) => {
-    if (isType(node, IMAGE_PART_TYPES)) n++;
-  });
-  return n;
-}
-
 /**
  * Things that make the provider add input of a size the proxy cannot see: documents or files
  * referenced by URL or file ID, MCP servers, and provider-side tools (web search, web fetch,
@@ -65,6 +65,10 @@ export function externalInputs(kind, body) {
     else if (node.type === "file" && node.file && typeof node.file === "object" && node.file.file_data === undefined) out.push("file by ID");
     else if (node.type === "input_file" && node.file_data === undefined) out.push("file by ID or URL");
   });
+  contentParts(body, (part) => {
+    const pdf = pdfData(part);
+    if (pdf !== null && countPdfPages(pdf) === null) out.push("PDF with a page count the proxy cannot read");
+  });
   if (Array.isArray(body.mcp_servers) && body.mcp_servers.length) out.push("MCP servers");
   if (body.container) out.push("container");
   if (kind === "anthropic" && Array.isArray(body.tools)) {
@@ -74,26 +78,99 @@ export function externalInputs(kind, body) {
   return out;
 }
 
-/** Copy of the body with image data removed, so base64 pixels do not count as text. */
+/**
+ * Visit every content part of the request: the items of `messages[].content` and `system`
+ * when they are lists, and the items of a `tool_result` part's `content` list. Only these are
+ * parts the provider reads as images or documents; an object with `type: "image"` anywhere
+ * else (tool arguments, tool schemas, response formats) is plain JSON text to the model.
+ */
+function contentParts(body, visit) {
+  const parts = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const part of list) {
+      if (!part || typeof part !== "object" || Array.isArray(part)) continue;
+      visit(part);
+      if (part.type === "tool_result") parts(part.content);
+    }
+  };
+  if (Array.isArray(body.messages)) for (const m of body.messages) if (m && typeof m === "object") parts(m.content);
+  parts(body.system);
+}
+
+/**
+ * For a real image part, the image payload that the provider replaces with a fixed number of
+ * visual tokens: returns [holder, key] for the base64 or data-URL string, or null.
+ */
+function imagePayload(part) {
+  if (part.type === "image" && part.source && typeof part.source === "object" && part.source.type === "base64" && typeof part.source.data === "string") return [part.source, "data"];
+  if (part.type === "image_url" && part.image_url && typeof part.image_url === "object" && typeof part.image_url.url === "string" && /^data:/i.test(part.image_url.url)) return [part.image_url, "url"];
+  if (part.type === "image_url" && typeof part.image_url === "string" && /^data:/i.test(part.image_url)) return [part, "image_url"];
+  if (part.type === "input_image" && typeof part.image_url === "string" && /^data:/i.test(part.image_url)) return [part, "image_url"];
+  return null;
+}
+
+/** The base64 text of a PDF part, or null when the part is not a base64 PDF. */
+function pdfData(part) {
+  if (part.type === "document" && part.source && typeof part.source === "object" && part.source.type === "base64" && typeof part.source.data === "string") {
+    return part.source.media_type === undefined || /pdf/i.test(String(part.source.media_type)) ? part.source.data : null;
+  }
+  const isPdf = (data, name) => /^data:application\/pdf/i.test(data) || (!/^data:/i.test(data) && /\.pdf$/i.test(String(name ?? "")));
+  if (part.type === "file" && part.file && typeof part.file === "object" && typeof part.file.file_data === "string") {
+    return isPdf(part.file.file_data, part.file.filename) ? part.file.file_data : null;
+  }
+  if (part.type === "input_file" && typeof part.file_data === "string") return isPdf(part.file_data, part.filename) ? part.file_data : null;
+  return null;
+}
+
+/**
+ * Number of pages in a base64 PDF (a `data:` prefix is allowed): the larger of the number of
+ * `/Type /Page` objects and the largest `/Count` of a page tree. Returns null when neither can
+ * be read, for example when the page objects sit in compressed object streams.
+ */
+export function countPdfPages(data) {
+  const b64 = String(data).replace(/^data:[^,]*,/i, "");
+  if (!/^[A-Za-z0-9+/=\s_-]+$/.test(b64)) return null;
+  const text = Buffer.from(b64, "base64").toString("latin1");
+  const pages = (text.match(/\/Type\s*\/Page(?![A-Za-z])/g) ?? []).length;
+  let count = 0;
+  for (const obj of text.split(/\bendobj\b/)) {
+    if (!/\/Type\s*\/Pages\b/.test(obj)) continue;
+    for (const m of obj.matchAll(/\/Count\s+(\d+)/g)) count = Math.max(count, Number(m[1]));
+  }
+  const n = Math.max(pages, count);
+  return n > 0 ? n : null;
+}
+
+/** Copy of the body without the payloads of real image parts; everything else stays. */
 function withoutImageData(body) {
-  return JSON.parse(JSON.stringify(body), (key, value) => {
-    if (value && typeof value === "object" && !Array.isArray(value) && isType(value, IMAGE_PART_TYPES)) return { type: value.type };
-    return value;
+  const copy = JSON.parse(JSON.stringify(body));
+  contentParts(copy, (part) => {
+    const at = imagePayload(part);
+    if (at) at[0][at[1]] = "";
   });
+  return copy;
 }
 
 /**
  * Upper bound on input tokens. Every token of a byte-level BPE tokenizer covers at least one
  * byte, so the UTF-8 size of the request (JSON keys and quotes included) bounds the tokens of
- * all text, including text documents and base64 files. Images count `mediaTokens` each;
- * each external input (see externalInputs) counts `externalTokens`; plus a fixed overhead.
+ * all text, including text documents and base64 files. Only the payload of a real image part
+ * (a base64 source or a data URL in a content part) is left out of the byte count; each image
+ * part counts `mediaTokens` instead. A base64 PDF also counts, per page, one page image
+ * (`mediaTokens`) and `pdfPageTextTokens` of extracted text. Each external input (see
+ * externalInputs) counts `externalTokens`; plus a fixed overhead.
  */
-export function inputTokensUpperBound(body, { mediaTokens = 3000, externalTokens = 0, kind = "openai" } = {}) {
+export function inputTokensUpperBound(body, { mediaTokens = DEFAULT_MEDIA_TOKENS, pdfPageTextTokens = DEFAULT_PDF_PAGE_TEXT_TOKENS, externalTokens = 0, kind = "openai" } = {}) {
   const text = JSON.stringify(withoutImageData(body));
   let bound = Buffer.byteLength(text, "utf8") + BASE_OVERHEAD_TOKENS;
-  bound += countImages(body) * mediaTokens;
-  bound += externalInputs(kind, body).length * externalTokens;
-  if (hasTools(body) || externalInputs(kind, body).length) bound += TOOLS_OVERHEAD_TOKENS;
+  contentParts(body, (part) => {
+    if (isType(part, IMAGE_PART_TYPES)) bound += mediaTokens;
+    const pdf = pdfData(part);
+    if (pdf !== null) bound += (countPdfPages(pdf) ?? 0) * (mediaTokens + pdfPageTextTokens);
+  });
+  const external = externalInputs(kind, body);
+  bound += external.length * externalTokens;
+  if (hasTools(body) || external.length) bound += TOOLS_OVERHEAD_TOKENS;
   return bound;
 }
 
@@ -130,18 +207,44 @@ export function requestedMaxOutput(kind, body) {
   return vals.length ? Math.max(...vals) : null;
 }
 
-/** Make sure the request carries an output limit, so the worst case is really bounded. */
-export function ensureMaxOutput(kind, body, fallback) {
-  const current = requestedMaxOutput(kind, body);
-  if (current !== null) return current;
-  if (kind === "openai") body.max_completion_tokens = fallback;
-  else body.max_tokens = fallback;
-  return fallback;
+/** A message when the client sent an output limit that is not a whole number above 0, else null. */
+export function outputLimitProblem(kind, body) {
+  const fields = kind === "openai" ? ["max_completion_tokens", "max_tokens"] : ["max_tokens"];
+  for (const f of fields) {
+    const v = body[f];
+    if (v === undefined || v === null) continue;
+    if (!Number.isInteger(v) || v <= 0) return `${f} must be a whole number above 0`;
+  }
+  return null;
+}
+
+/**
+ * Make sure the request carries an output limit in the field the upstream reads, so the worst
+ * case is really bounded. `field` (OpenAI-compatible only): "max_completion_tokens" (default,
+ * for OpenAI, which reads both fields), "max_tokens" for servers that know only that field, or
+ * "both".
+ */
+export function ensureMaxOutput(kind, body, fallback, field = "max_completion_tokens") {
+  const limit = requestedMaxOutput(kind, body) ?? fallback;
+  if (kind !== "openai") {
+    body.max_tokens = limit;
+    return limit;
+  }
+  // Default: OpenAI reads either field, so a limit the client sent is enough.
+  if (field === "max_completion_tokens") {
+    if (requestedMaxOutput(kind, body) === null) body.max_completion_tokens = limit;
+    return limit;
+  }
+  const targets = field === "both" ? ["max_completion_tokens", "max_tokens"] : [field];
+  // The value already sent in a field the upstream reads stays; a missing one gets the limit.
+  for (const f of targets) if (!(Number.isInteger(body[f]) && body[f] > 0)) body[f] = limit;
+  return Math.max(...targets.map((f) => body[f]), limit);
 }
 
 /**
  * Request fields that change which model answers or what it costs, in ways the proxy cannot
- * price: OpenAI's priority tier and model fallback lists. Returns a message or null.
+ * price: OpenAI's priority tier, model fallback lists, Anthropic fast mode and US-only
+ * inference, and OpenAI audio output. Returns a message or null.
  */
 export function unpriceableField(kind, body) {
   if (kind === "openai" && body.service_tier !== undefined && !["auto", "default", "flex"].includes(body.service_tier)) {
@@ -149,6 +252,14 @@ export function unpriceableField(kind, body) {
   }
   if (body.models !== undefined) return "a \"models\" fallback list can pick a model with another price";
   if (body.route !== undefined) return "\"route\" can pick a model with another price";
+  // Anthropic fast mode has its own, higher prices.
+  if (body.speed !== undefined && body.speed !== "standard") return `speed "${String(body.speed).slice(0, 20)}" has its own prices, which the proxy does not know`;
+  // Anthropic US-only inference costs 1.1 times the standard prices.
+  if (body.inference_geo !== undefined && body.inference_geo !== "global") return `inference_geo "${String(body.inference_geo).slice(0, 20)}" changes the prices, which the proxy does not know`;
+  // OpenAI audio output is billed at audio token prices.
+  if (kind === "openai" && ((Array.isArray(body.modalities) && body.modalities.includes("audio")) || body.audio !== undefined)) {
+    return "audio output has its own token prices, which the proxy does not know";
+  }
   return null;
 }
 

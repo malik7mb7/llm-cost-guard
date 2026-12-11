@@ -36,8 +36,7 @@ async function upstream(handler) {
 }
 
 function lines(g) {
-  const f = join(g.dataDir, "ledger.jsonl");
-  return existsSync(f) ? readFileSync(f, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+  return g.guard.ledger.read();
 }
 
 const done = (g) => lines(g).filter((r) => r.type === "request");

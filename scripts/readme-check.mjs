@@ -143,6 +143,10 @@ function links(body) {
   for (const m of body.matchAll(/^ {0,3}\[[^\]]+\]:\s*<?([^\s>]+)>?/gm)) {
     found.push({ image: false, alt: "", target: m[1] });
   }
+  for (const m of body.matchAll(/<a\b([^>]*)>/gi)) {
+    const href = m[1].match(/\bhref\s*=\s*["']([^"']+)["']/i);
+    if (href) found.push({ image: false, alt: "", target: href[1] });
+  }
   for (const m of body.matchAll(/<img\b([^>]*)>/gi)) {
     const src = m[1].match(/\bsrc\s*=\s*["']([^"']+)["']/i);
     const alt = m[1].match(/\balt\s*=\s*["']([^"']*)["']/i);
@@ -180,6 +184,7 @@ export function findRoot(dir, exists = existsSync) {
  * @param {{ baseDir?: string, root?: string, exists?: (path: string) => boolean }} [options]
  */
 export function checkReadme(text, options = {}) {
+  text = String(text).replace(/^\uFEFF/, "");
   const baseDir = options.baseDir ?? process.cwd();
   const exists = options.exists ?? existsSync;
   const root = options.root ?? findRoot(baseDir, exists);
@@ -310,7 +315,8 @@ export function main(argv = process.argv.slice(2), out = console) {
   }
   let text;
   try {
-    text = readFileSync(file, "utf8");
+    // Notepad and some Windows editors start the file with a byte order mark.
+    text = readFileSync(file, "utf8").replace(/^\uFEFF/, "");
   } catch (err) {
     out.error(`Cannot read ${opts.file}: ${err.code ?? err.message}`);
     return 2;

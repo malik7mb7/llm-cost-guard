@@ -10,7 +10,7 @@
 
   "prices": {
     "gpt-4o-mini": { "input": 0.15, "output": 0.6, "cachedInput": 0.075 },
-    "claude-haiku-4-5*": { "input": 1, "output": 5, "cachedInput": 0.1, "cacheWrite": 1.25 }
+    "claude-haiku-4-5*": { "input": 1, "output": 5, "cachedInput": 0.1, "cacheWrite": 1.25, "cacheWrite1h": 2, "mediaTokens": 1568 }
   },
 
   "defaults": { "maxOutputTokens": 4096 },

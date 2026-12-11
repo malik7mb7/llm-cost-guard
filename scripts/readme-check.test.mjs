@@ -207,3 +207,29 @@ test("CLI: rejects an empty --min and two files", () => {
   assert.equal(main(["--min="], out), 2);
   assert.equal(main(["a.md", "b.md"], out), 2);
 });
+
+test("a README saved with a byte order mark is read like any other", () => {
+  assert.equal(checkReadme("\uFEFF" + GOOD, { exists: existsAll }).score, 100);
+  const dir = mkdtempSync(join(tmpdir(), "readme-check-bom-"));
+  try {
+    const file = join(dir, "README.md");
+    writeFileSync(file, "\uFEFF" + GOOD);
+    mkdirSync(join(dir, "docs"));
+    writeFileSync(join(dir, "docs", "report.png"), "");
+    writeFileSync(join(dir, "LICENSE"), "MIT");
+    const logs = [];
+    assert.equal(main([file], { log: (s) => logs.push(s), error: (s) => logs.push(s) }), 0);
+    assert.doesNotMatch(logs.join("\n"), /No top-level title/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("HTML links (<a href>) are checked like Markdown links", () => {
+  const md = GOOD + '\n<p align="center"><a href="nope.md">Docs</a> <a href="https://example.com">Site</a> <a name="x">x</a></p>\n';
+  const exists = (p) => !p.replace(/\\/g, "/").endsWith("nope.md");
+  const r = byId(checkReadme(md, { exists }), "relative-links");
+  assert.equal(r.ok, false);
+  assert.match(r.message, /nope\.md/);
+  assert.doesNotMatch(r.message, /example\.com/);
+});

@@ -1,6 +1,6 @@
 {
   "name": "llm-cost-guard",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local proxy for OpenAI-compatible, Anthropic and Ollama APIs: hard spending caps per project, easy requests routed to a local model, one shared Ollama machine, and a weekly cost report.",
   "keywords": [
     "llm",

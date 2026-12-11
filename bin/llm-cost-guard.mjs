@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { ConfigError, configWarnings, loadConfig } from "../src/config.mjs";
 import { Ledger, effectiveRecords } from "../src/ledger.mjs";
-import { buildReport, parseWeek, renderJson, renderMarkdown } from "../src/report.mjs";
+import { buildReport, parseWeek, renderJson, renderMarkdown, weekStart } from "../src/report.mjs";
 import { createGuard, sha256Hex } from "../src/server.mjs";
 
 const HELP = `llm-cost-guard: local proxy with spending caps for LLM APIs
@@ -89,7 +89,8 @@ async function main(argv) {
     }
     case "report": {
       const cfg = loadConfig(opts.config);
-      const rep = buildReport(cfg, effectiveRecords(new Ledger(cfg.dataDir).read()), parseWeek(opts.week));
+      const week = parseWeek(opts.week);
+      const rep = buildReport(cfg, effectiveRecords(new Ledger(cfg.dataDir).read({ since: weekStart(week.year, week.week) })), week);
       const text = opts.json ? renderJson(rep) : renderMarkdown(rep);
       if (opts.out) writeFileSync(opts.out, text);
       else process.stdout.write(text);
